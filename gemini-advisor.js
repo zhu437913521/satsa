@@ -9,14 +9,23 @@ function getExitIP() {
   return new Promise((resolve, reject) => {
     $httpClient.get(
       {
-        url: "http://ip-api.com/json/?lang=zh-CN&fields=status,country,city,isp,hosting,proxy,query",
-        timeout: 5000,
+        url: "https://ipwho.is/?lang=zh-CN",
+        timeout: 8000,
       },
       (error, response, data) => {
         if (error || !data) reject("出口 IP 获取超时");
         else {
-          try { resolve(JSON.parse(data)); }
-          catch (e) { reject("IP 数据解析失败"); }
+          try {
+            const res = JSON.parse(data);
+            if (!res.success) reject("IP 接口返回异常");
+            else resolve({
+              country: res.country,
+              city: res.city,
+              isp: res.connection?.isp || res.connection?.org || "未知运营商",
+              type: res.type,
+              query: res.ip
+            });
+          } catch (e) { reject("IP 数据解析失败"); }
         }
       }
     );
@@ -29,7 +38,7 @@ function askGemini(ipInfo) {
       reject("未填入 Gemini API Key");
       return;
     }
-    const prompt = `用极其精简的中文（严格40字以内，无换行无Markdown）点评此出口IP：说明地区、原生住宅还是机房(Hosting)、是否适合AI与流媒体。\n${JSON.stringify(ipInfo)}`;
+    const prompt = `用极其精简的中文（严格40字以内，无换行无Markdown）点评此出口IP：说明地区、原生住宅还是机房、是否适合AI与流媒体。\n${JSON.stringify(ipInfo)}`;
 
     $httpClient.post(
       {
@@ -39,7 +48,7 @@ function askGemini(ipInfo) {
           contents: [{ parts: [{ text: prompt }] }],
           generationConfig: { temperature: 0.2, maxOutputTokens: 120 },
         }),
-        timeout: 8000,
+        timeout: 10000,
       },
       (error, response, data) => {
         if (error || !data) { reject("Gemini 连接超时"); return; }
@@ -56,7 +65,6 @@ function askGemini(ipInfo) {
 (async () => {
   try {
     const ipData = await getExitIP();
-    if (ipData.status !== "success") throw new Error("IP 接口异常");
     const aiAdvice = await askGemini(ipData);
     $done({
       title: `AI 诊断 · ${ipData.country}`,
