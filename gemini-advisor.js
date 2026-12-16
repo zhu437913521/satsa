@@ -1,109 +1,62 @@
-// 带自动重试的 HTTP 请求封装（专治切节点瞬间断流超时）
-function fetchWithRetry(options, retries = 1, delayMs = 1500) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function req(options) {
   return new Promise((resolve) => {
-    const attempt = (left) => {
-      const start = Date.now();
-      $httpClient.get(options, (error, response, data) => {
-        const ms = Date.now() - start;
-        if (!error && response && data !== undefined) {
-          return resolve({ ok: true, response, data, ms });
-        }
-        if (left > 0) {
-          return setTimeout(() => attempt(left - 1), delayMs);
-        }
-        resolve({ ok: false, error: error || "超时", response, data, ms });
+    const start = Date.now();
+    $httpClient.get({ timeout: 3500, ...options }, (error, response, data) => {
+      resolve({
+        ok: !error && !!response,
+        status: response ? response.status : 0,
+        data: String(data || ""),
+        ms: Date.now() - start,
+        error: error || "超时"
       });
-    };
-    attempt(retries);
+    });
   });
 }
 
-async function getExitIP() {
-  const res = await fetchWithRetry(
-    { url: "http://ip-api.com/json?lang=zh-CN", timeout: 6000 },
-    1,
-    1500
-  );
-  if (!res.ok || !res.data) {
-    throw new Error(`IP连接失败: ${res.error}`);
-  }
-  try {
-    const info = JSON.parse(res.data);
-    return {
-      ip: info.query || "未知IP",
-      loc: info.countryCode || "未知",
-      city: info.city || info.country || "未知",
-      isp: info.isp || "未知运营商",
-      ms: res.ms
-    };
-  } catch (e) {
-    throw new Error("IP数据解析失败");
-  }
-}
-
-async function probeChatGPT() {
-  const res = await fetchWithRetry(
-    {
-      url: "https://ios.chat.openai.com/public-api/mobile/server_status/v1",
-      headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)" },
-      timeout: 6000
-    },
-    1,
-    1000
-  );
-  if (!res.ok || !res.response) return { status: "超时", ms: res.ms };
-  const status = res.response.status;
-  const body = String(res.data || "");
-  if (status === 200 && !body.includes("unsupported_country")) {
-    return { status: "解锁", ms: res.ms };
-  } else if (status === 403 || body.includes("unsupported_country")) {
-    return { status: "禁用(403)", ms: res.ms };
-  } else {
-    return { status: `受限(${status})`, ms: res.ms };
-  }
-}
-
-async function probeClaude() {
-  const res = await fetchWithRetry(
-    {
-      url: "https://claude.ai/login",
-      headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)" },
-      timeout: 6000
-    },
-    1,
-    1000
-  );
-  if (!res.ok || !res.response) return { status: "超时", ms: res.ms };
-  const status = res.response.status;
-  const body = String(res.data || "");
-  if ((status === 200 || status === 302) && !body.includes("App unavailable")) {
-    return { status: "解锁", ms: res.ms };
-  } else {
-    return { status: `禁用(${status})`, ms: res.ms };
-  }
-}
-
 (async () => {
-  try {
-    const ipData = await getExitIP();
-    const gpt = await probeChatGPT();
-    const claude = await probeClaude();
+  // 避开 Stash 刚启动/切节点瞬间的 network changed 断流窗口
+  await sleep(1200);
 
-    const speedTag = ipData.ms < 300 ? "极快" : ipData.ms < 700 ? "流畅" : "偏慢";
-    const summary = `${ipData.city} (${ipData.isp}) · 响应${speedTag}`;
+  const [ipRes, gptRes, claudeRes] = await Promise.all([
+    req({ url: "http://ip-api.com/json?lang=zh-CN" }),
+    req({
+      url: "https://ios.chat.openai.com/public-api/mobile/server_status/v1",
+      headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)" }
+    }),
+    req({
+      url: "https://claude.ai/login",
+      headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)" }
+    })
+  ]);
 
-    $done({
-      title: `AI 实测 · ${ipData.loc} · ${ipData.ms}ms`,
-      content: `${ipData.ip}\nGPT: ${gpt.status} (${gpt.ms}ms) | Claude: ${claude.status} (${claude.ms}ms)\n${summary}`,
-      icon: "checkmark.shield.fill",
-      "background-color": "#4285F4",
-    });
-  } catch (err) {
-    $done({
-      title: "AI 实测 · 异常",
-      content: String(err.message || err),
+  if (!ipRes.ok || !ipRes.data) {
+    return $done({
+      title: "AI 实测 · 节点无响应",
+      content: `出口连接失败(${ipRes.error})\n请确认当前节点网络正常后再刷新`,
       icon: "exclamationmark.triangle.fill",
       "background-color": "#EA4335",
     });
   }
+
+  let ipInfo = {};
+  try { ipInfo = JSON.parse(ipRes.data); } catch (e) {}
+
+  const gptStatus = !gptRes.ok ? "超时"
+    : (gptRes.status === 200 && !gptRes.data.includes("unsupported_country")) ? "解锁"
+    : `禁用(${gptRes.status})`;
+
+  const claudeStatus = !claudeRes.ok ? "超时"
+    : ((claudeRes.status === 200 || claudeRes.status === 302) && !claudeRes.data.includes("App unavailable")) ? "解锁"
+    : `禁用(${claudeRes.status})`;
+
+  const speedTag = ipRes.ms < 300 ? "极快" : ipRes.ms < 700 ? "流畅" : "偏慢";
+
+  $done({
+    title: `AI 实测 · ${ipInfo.countryCode || "未知"} · ${ipRes.ms}ms`,
+    content: `${ipInfo.query || "未知IP"}\nGPT: ${gptStatus} (${gptRes.ms}ms) | Claude: ${claudeStatus} (${claudeRes.ms}ms)\n${ipInfo.city || ""} (${ipInfo.isp || ""}) · ${speedTag}`,
+    icon: "checkmark.shield.fill",
+    "background-color": "#4285F4",
+  });
 })();
