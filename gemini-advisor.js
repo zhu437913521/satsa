@@ -3,7 +3,7 @@ const args = typeof $argument === "string"
   : ($argument || {});
 
 const GEMINI_API_KEY = args.key || "";
-const MODEL = "gemini-2.5-flash";
+const MODEL = "gemini-3.5-flash-lite";
 
 function getExitIP() {
   return new Promise((resolve, reject) => {
