@@ -5,11 +5,10 @@ const args = typeof $argument === "string"
 const GEMINI_API_KEY = args.key || "";
 const MODEL = "gemini-3.5-flash-lite";
 
-// 1. 实测出口 IP 与节点位置
 function getExitIP() {
   return new Promise((resolve, reject) => {
     $httpClient.get(
-      { url: "https://www.cloudflare.com/cdn-cgi/trace", timeout: 6000 },
+      { url: "https://www.cloudflare.com/cdn-cgi/trace", timeout: 5000 },
       (error, response, data) => {
         if (error || !data) return reject(`IP请求失败: ${error || "超时"}`);
         try {
@@ -29,14 +28,13 @@ function getExitIP() {
   });
 }
 
-// 2. 实测 ChatGPT 真实连通性（请求官方 ios.chat.openai.com 公开接口）
 function probeChatGPT() {
   return new Promise((resolve) => {
     $httpClient.get(
       {
         url: "https://ios.chat.openai.com/public-api/mobile/server_status/v1",
         headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)" },
-        timeout: 6000
+        timeout: 5000
       },
       (error, response, data) => {
         if (error || !response) return resolve("超时/不通");
@@ -45,7 +43,7 @@ function probeChatGPT() {
         if (status === 200 && !body.includes("unsupported_country")) {
           resolve("解锁(200)");
         } else if (status === 403 || body.includes("unsupported_country")) {
-          resolve("不支持/风控(403)");
+          resolve("禁用/风控(403)");
         } else {
           resolve(`受限(${status})`);
         }
@@ -54,14 +52,13 @@ function probeChatGPT() {
   });
 }
 
-// 3. 实测 Claude 真实连通性
 function probeClaude() {
   return new Promise((resolve) => {
     $httpClient.get(
       {
         url: "https://claude.ai/login",
         headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)" },
-        timeout: 6000
+        timeout: 5000
       },
       (error, response, data) => {
         if (error || !response) return resolve("超时/不通");
@@ -70,14 +67,13 @@ function probeClaude() {
         if ((status === 200 || status === 302) && !body.includes("App unavailable")) {
           resolve("解锁(200)");
         } else {
-          resolve(`不支持/拦截(${status})`);
+          resolve(`禁用/拦截(${status})`);
         }
       }
     );
   });
 }
 
-// 4. 仅让 Gemini 根据实测数据进行客观总结
 function askGemini(realReport) {
   return new Promise((resolve, reject) => {
     if (!GEMINI_API_KEY) return reject("未填入 Gemini API Key");
@@ -92,7 +88,7 @@ function askGemini(realReport) {
           contents: [{ parts: [{ text: prompt }] }],
           generationConfig: { temperature: 0.0, maxOutputTokens: 100 },
         }),
-        timeout: 10000,
+        timeout: 8000,
       },
       (error, response, data) => {
         if (error || !data) return reject(`Gemini连接失败: ${error || "超时"}`);
@@ -110,12 +106,10 @@ function askGemini(realReport) {
 
 (async () => {
   try {
-    // 并发执行真实探测
-    const [ipData, gptStatus, claudeStatus] = await Promise.all([
-      getExitIP(),
-      probeChatGPT(),
-      probeClaude()
-    ]);
+    // 顺序逐个执行，每次只占 1 个连接，避免触发 Stash 并发限制
+    const ipData = await getExitIP();
+    const gptStatus = await probeChatGPT();
+    const claudeStatus = await probeClaude();
 
     const realReport = {
       地区: ipData.loc,
