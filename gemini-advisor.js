@@ -1,10 +1,3 @@
-const args = typeof $argument === "string"
-  ? Object.fromEntries($argument.split("&").map(p => p.split("=")))
-  : ($argument || {});
-
-const GEMINI_API_KEY = args.key || "";
-const MODEL = "gemini-3.5-flash-lite";
-
 function getExitIP() {
   return new Promise((resolve, reject) => {
     const start = Date.now();
@@ -81,59 +74,18 @@ function probeClaude() {
   });
 }
 
-function askGemini(realReport, ipData, gpt, claude) {
-  return new Promise((resolve) => {
-    // 本地保底结论：万一 API 节点抽风或地区受限，直接用本地规则总结，绝不报错
-    const fallbackText = `${ipData.loc}出口(${ipData.ms}ms)，GPT${gpt.status}，Claude${claude.status}。`;
-
-    if (!GEMINI_API_KEY) return resolve(fallbackText);
-
-    const prompt = `根据以下真实网络探测与延迟结果(单位ms)，用极其精简的中文（严格25字以内，完整一句话，无换行无Markdown）做总结，严禁修改或编造实测状态：${JSON.stringify(realReport)}`;
-
-    $httpClient.post(
-      {
-        url: `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${GEMINI_API_KEY}`,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.0, maxOutputTokens: 200 },
-        }),
-        timeout: 8000,
-      },
-      (error, response, data) => {
-        if (error || !data) return resolve(fallbackText);
-        try {
-          const res = JSON.parse(data);
-          if (res.error) return resolve(fallbackText);
-          const text = (res.candidates?.[0]?.content?.parts?.[0]?.text || "").trim();
-          resolve(text || fallbackText);
-        } catch (e) {
-          resolve(fallbackText);
-        }
-      }
-    );
-  });
-}
-
 (async () => {
   try {
     const ipData = await getExitIP();
     const gpt = await probeChatGPT();
     const claude = await probeClaude();
 
-    const realReport = {
-      地区: ipData.loc,
-      机房: ipData.colo,
-      出口延迟: `${ipData.ms}ms`,
-      ChatGPT: `${gpt.status}(${gpt.ms}ms)`,
-      Claude: `${claude.status}(${claude.ms}ms)`
-    };
-
-    const aiSummary = await askGemini(realReport, ipData, gpt, claude);
+    const speedTag = ipData.ms < 300 ? "极快" : ipData.ms < 700 ? "流畅" : "偏慢";
+    const summary = `${ipData.loc}机房(${ipData.colo}) · 响应${speedTag} · GPT${gpt.status} / Claude${claude.status}`;
 
     $done({
       title: `AI 实测 · ${ipData.loc} (${ipData.colo}) · ${ipData.ms}ms`,
-      content: `${ipData.ip}\nGPT: ${gpt.status} (${gpt.ms}ms) | Claude: ${claude.status} (${claude.ms}ms)\n${aiSummary}`,
+      content: `${ipData.ip}\nGPT: ${gpt.status} (${gpt.ms}ms) | Claude: ${claude.status} (${claude.ms}ms)\n${summary}`,
       icon: "checkmark.shield.fill",
       "background-color": "#4285F4",
     });
